@@ -1,11 +1,13 @@
 package lint
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 
 	"github.com/gnolang/tlin/internal"
@@ -97,7 +99,8 @@ func NewWithLogger(configurationPath string, logger *zap.Logger) (*internal.Engi
 	return New(configurationPath, WithLogger(logger))
 }
 
-// ProcessFiles walks each path and returns the union of issues.
+// ProcessFiles walks each path and returns issues ordered by filename,
+// start line and column, rule, and message.
 // Pass a nil observer to disable progress rendering — callers
 // emitting JSON or other machine-readable output should do this
 // to keep stdout free of ANSI escapes.
@@ -110,7 +113,7 @@ func ProcessFiles(
 ) ([]tt.Issue, error) {
 	var allIssues []tt.Issue
 	for _, path := range paths {
-		issues, err := ProcessPath(ctx, logger, engine, path, observer)
+		issues, err := processPath(ctx, logger, engine, path, observer)
 		if err != nil {
 			if logger != nil {
 				logger.Error("Error processing path", zap.String("path", path), zap.Error(err))
@@ -120,13 +123,58 @@ func ProcessFiles(
 		allIssues = append(allIssues, issues...)
 	}
 
+	slices.SortFunc(allIssues, compareIssues)
 	return allIssues, nil
+}
+
+func compareIssues(a, b tt.Issue) int {
+	if order := cmp.Or(
+		cmp.Compare(a.Filename, b.Filename),
+		cmp.Compare(a.Start.Line, b.Start.Line),
+		cmp.Compare(a.Start.Column, b.Start.Column),
+		cmp.Compare(a.Rule, b.Rule),
+		cmp.Compare(a.Message, b.Message),
+	); order != 0 {
+		return order
+	}
+
+	// Break ties on the remaining fields so even distinct diagnostics at
+	// the same position have a reproducible order in JSON.
+	return cmp.Or(
+		cmp.Compare(a.End.Line, b.End.Line),
+		cmp.Compare(a.End.Column, b.End.Column),
+		cmp.Compare(a.Severity, b.Severity),
+		cmp.Compare(a.Category, b.Category),
+		cmp.Compare(a.Suggestion, b.Suggestion),
+		cmp.Compare(a.Note, b.Note),
+		cmp.Compare(a.Start.Filename, b.Start.Filename),
+		cmp.Compare(a.Start.Offset, b.Start.Offset),
+		cmp.Compare(a.End.Filename, b.End.Filename),
+		cmp.Compare(a.End.Offset, b.End.Offset),
+		slices.Compare(a.RequiredImports, b.RequiredImports),
+	)
 }
 
 // ProcessPath processes a single file or directory path. Directories
 // are walked concurrently up to GOMAXPROCS workers; cancellation via
-// ctx is observed at file boundaries.
+// ctx is observed at file boundaries. Results follow the order of ProcessFiles.
 func ProcessPath(
+	ctx context.Context,
+	logger *zap.Logger,
+	engine LintEngine,
+	path string,
+	observer ProgressObserver,
+) ([]tt.Issue, error) {
+	issues, err := processPath(ctx, logger, engine, path, observer)
+	if len(issues) > 1 {
+		// A single-file engine can return its own backing slice.
+		issues = slices.Clone(issues)
+		slices.SortFunc(issues, compareIssues)
+	}
+	return issues, err
+}
+
+func processPath(
 	ctx context.Context,
 	logger *zap.Logger,
 	engine LintEngine,

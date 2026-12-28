@@ -87,9 +87,13 @@ tlin supports several flags to customize its behavior:
 - `-dry-run`: Run in dry-run mode (show fixes without applying them)
 - `-confidence <float>`: Set confidence threshold for auto-fixing (0.0 to 1.0, default: 0.75)
 - `-o <path>`: Write output to a file instead of stdout
-- `-json-output`: Output results in JSON format
+- `-json`: Output results in JSON format
 - `-init`: Initialize a new tlin configuration file in the current directory
 - `-c <path>`: Specify a custom configuration file
+
+Text and JSON diagnostics are ordered by filename, then by start line,
+start column, rule name, and message. This order does not depend on the
+order of input paths or which file finishes first.
 
 ## Contributing
 

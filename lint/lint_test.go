@@ -135,6 +135,42 @@ func TestProcessFiles(t *testing.T) {
 	mockEngine.AssertExpectations(t)
 }
 
+func TestDiagnosticOrder(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	paths := createTempFiles(t, dir, "a.go", "b.go")
+	start := token.Position{Line: 2, Column: 1}
+	want := []types.Issue{
+		{Filename: paths[0], Start: start, Rule: "alpha", Message: "first"},
+		{Filename: paths[0], Start: start, Rule: "alpha", Message: "first", Note: "extra detail"},
+		{Filename: paths[0], Start: start, Rule: "alpha", Message: "second"},
+		{Filename: paths[0], Start: start, Rule: "beta"},
+		{Filename: paths[0], Start: token.Position{Line: 2, Column: 4}},
+		{Filename: paths[0], Start: token.Position{Line: 3, Column: 1}},
+		{Filename: paths[1], Start: token.Position{Line: 1, Column: 1}},
+	}
+	firstFile := want[:len(want)-1]
+	reversed := slices.Clone(firstFile)
+	slices.Reverse(reversed)
+	engine := new(mockLintEngine)
+	engine.On("Run", paths[0]).Return(reversed, nil)
+	engine.On("Run", paths[1]).Return(want[len(firstFile):], nil)
+
+	got, err := ProcessFiles(t.Context(), nil, engine, []string{paths[1], paths[0]}, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	got, err = ProcessPath(t.Context(), nil, engine, dir, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	got, err = ProcessPath(t.Context(), nil, engine, paths[0], nil)
+	assert.NoError(t, err)
+	assert.Equal(t, firstFile, got)
+	assert.Equal(t, firstFile[len(firstFile)-1], reversed[0], "engine slice must be left intact")
+}
+
 // processDirectory must amortize PackageRule dispatch to one
 // engine.RunPackage call per parent directory, no matter how many
 // files in the directory match.
